@@ -87,9 +87,10 @@ jobs:
               Notification n=new Notification.Builder(this,"g").setSmallIcon(android.R.drawable.ic_menu_view).setContentTitle("Glass panel on").build();
               if(Build.VERSION.SDK_INT>=34)startForeground(1,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);else startForeground(1,n);
               wm=getSystemService(WindowManager.class);
-              strip=new View(this);
-              WindowManager.LayoutParams p=new WindowManager.LayoutParams(-1,dp(22),2038,F,PixelFormat.TRANSLUCENT);p.gravity=Gravity.TOP;
-              strip.setOnTouchListener((v,e)->{if(e.getAction()==0)y0=e.getRawY();else if(e.getAction()==2&&e.getRawY()-y0>60){y0=1e9f;show();}return true;});
+              FrameLayout box=new FrameLayout(this);final View pill=new View(this);pill.setBackground(glass(0xBBFFFFFF,3));box.addView(pill,new FrameLayout.LayoutParams(dp(56),dp(6),Gravity.CENTER));strip=box;
+              int sb=getResources().getIdentifier("status_bar_height","dimen","android");sb=sb>0?getResources().getDimensionPixelSize(sb):dp(28);
+              WindowManager.LayoutParams p=new WindowManager.LayoutParams(dp(140),dp(34),2038,F,PixelFormat.TRANSLUCENT);p.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;p.y=sb;
+              strip.setOnTouchListener((v,e)->{if(e.getAction()==0){jelly(pill);show();}return true;});
               wm.addView(strip,p);
               return START_STICKY;}
             public void onDestroy(){try{wm.removeView(strip);}catch(Exception e){}hide();super.onDestroy();}
@@ -155,3 +156,4 @@ jobs:
         with:
           name: GlassPanel-APK
           path: /home/runner/gp/app/build/outputs/apk/debug/app-debug.apk
+          
