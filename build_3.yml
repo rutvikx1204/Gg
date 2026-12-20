@@ -1,0 +1,157 @@
+name: Build Glass Panel APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.7'
+      - name: Create project and build
+        run: |
+          set +e
+          P=$HOME/gp
+          J=$P/app/src/main/java/com/glass/panel
+          mkdir -p $J && cd $P
+          cat > settings.gradle <<'EOF'
+          pluginManagement{repositories{google();mavenCentral();gradlePluginPortal()}}
+          dependencyResolutionManagement{repositories{google();mavenCentral()}}
+          rootProject.name='GlassPanel'
+          include ':app'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins{id 'com.android.application' version '8.3.2' apply false}
+          EOF
+          echo "org.gradle.jvmargs=-Xmx2g" > gradle.properties
+          cat > app/build.gradle <<'EOF'
+          plugins{id 'com.android.application'}
+          android{
+            namespace 'com.glass.panel'
+            compileSdk 34
+            defaultConfig{applicationId 'com.glass.panel';minSdk 26;targetSdk 34;versionCode 1;versionName '1.0'}
+            compileOptions{sourceCompatibility JavaVersion.VERSION_17;targetCompatibility JavaVersion.VERSION_17}
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+          <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+          <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+          <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+          <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+          <uses-permission android:name="android.permission.WRITE_SETTINGS"/>
+          <application android:label="Glass Panel" android:theme="@android:style/Theme.DeviceDefault.Light">
+          <activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+          <service android:name=".GlassService" android:foregroundServiceType="specialUse" android:exported="false"><property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="overlay"/></service>
+          <service android:name=".NL" android:exported="true" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"><intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter></service>
+          </application></manifest>
+          EOF
+          cat > $J/NL.java <<'EOF'
+          package com.glass.panel;
+          import android.service.notification.NotificationListenerService;
+          public class NL extends NotificationListenerService{
+            static NL inst;
+            public void onListenerConnected(){inst=this;}
+            public void onListenerDisconnected(){inst=null;}
+          }
+          EOF
+          cat > $J/MainActivity.java <<'EOF'
+          package com.glass.panel;
+          import android.app.Activity;import android.content.Intent;import android.net.Uri;import android.os.*;import android.provider.Settings;import android.widget.*;
+          public class MainActivity extends Activity{
+            protected void onCreate(Bundle b){super.onCreate(b);
+              LinearLayout l=new LinearLayout(this);l.setOrientation(1);l.setPadding(48,120,48,48);
+              add(l,"1. Overlay permission",()->startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+getPackageName()))));
+              add(l,"2. Notification access",()->startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
+              add(l,"3. Brightness permission",()->startActivity(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,Uri.parse("package:"+getPackageName()))));
+              add(l,"4. Start Glass Panel",()->{if(Build.VERSION.SDK_INT>=33)requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},1);startForegroundService(new Intent(this,GlassService.class));});
+              add(l,"Stop",()->stopService(new Intent(this,GlassService.class)));
+              setContentView(l);}
+            void add(LinearLayout l,String t,Runnable r){Button b=new Button(this);b.setText(t);b.setOnClickListener(v->r.run());l.addView(b);}
+          }
+          EOF
+          cat > $J/GlassService.java <<'EOF'
+          package com.glass.panel;
+          import android.animation.*;import android.app.*;import android.content.*;import android.content.pm.ServiceInfo;import android.graphics.PixelFormat;import android.graphics.drawable.*;import android.hardware.camera2.CameraManager;import android.media.AudioManager;import android.os.*;import android.provider.Settings;import android.service.notification.StatusBarNotification;import android.view.*;import android.view.animation.OvershootInterpolator;import android.widget.*;
+          public class GlassService extends Service{
+            WindowManager wm;View strip;FrameLayout panel;boolean shown,torch;float y0;
+            static final int F=WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN|WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+            public IBinder onBind(Intent i){return null;}
+            int dp(int v){return (int)(v*getResources().getDisplayMetrics().density);}
+            public int onStartCommand(Intent i,int f,int s){
+              if(strip!=null)return START_STICKY;
+              getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel("g","Glass",NotificationManager.IMPORTANCE_MIN));
+              Notification n=new Notification.Builder(this,"g").setSmallIcon(android.R.drawable.ic_menu_view).setContentTitle("Glass panel on").build();
+              if(Build.VERSION.SDK_INT>=34)startForeground(1,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);else startForeground(1,n);
+              wm=getSystemService(WindowManager.class);
+              strip=new View(this);
+              WindowManager.LayoutParams p=new WindowManager.LayoutParams(-1,dp(22),2038,F,PixelFormat.TRANSLUCENT);p.gravity=Gravity.TOP;
+              strip.setOnTouchListener((v,e)->{if(e.getAction()==0)y0=e.getRawY();else if(e.getAction()==2&&e.getRawY()-y0>60){y0=1e9f;show();}return true;});
+              wm.addView(strip,p);
+              return START_STICKY;}
+            public void onDestroy(){try{wm.removeView(strip);}catch(Exception e){}hide();super.onDestroy();}
+            Drawable glass(int fill,int r){GradientDrawable g=new GradientDrawable();g.setColor(fill);g.setCornerRadius(dp(r));g.setStroke(dp(1),0x66FFFFFF);return g;}
+            TextView tv(CharSequence s,int sz,int c){TextView t=new TextView(this);t.setText(s);t.setTextSize(sz);t.setTextColor(c);t.setMaxLines(2);return t;}
+            void add(LinearLayout col,View v){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);col.addView(v,lp);}
+            void jelly(View v){ObjectAnimator a=ObjectAnimator.ofPropertyValuesHolder(v,PropertyValuesHolder.ofFloat("scaleX",.88f,1f),PropertyValuesHolder.ofFloat("scaleY",1.1f,1f));a.setDuration(450);a.setInterpolator(new OvershootInterpolator(3));a.start();}
+            void go(String a){hide();try{startActivity(new Intent(a).addFlags(268435456));}catch(Exception e){}}
+            Runnable g(String a){return()->go(a);}
+            Runnable fl(){return this::flash;}
+            Runnable ro(){return this::rot;}
+            void flash(){try{CameraManager cm=getSystemService(CameraManager.class);torch=!torch;cm.setTorchMode(cm.getCameraIdList()[0],torch);}catch(Exception e){}}
+            void rot(){try{int v=Settings.System.getInt(getContentResolver(),Settings.System.ACCELEROMETER_ROTATION,0);Settings.System.putInt(getContentResolver(),Settings.System.ACCELEROMETER_ROTATION,1-v);}catch(Exception e){}}
+            void tiles(LinearLayout col,Object... a){LinearLayout row=null;
+              for(int i=0;i<a.length;i+=3){if(i%12==0){row=new LinearLayout(this);col.addView(row);}
+                Runnable r=(Runnable)a[i+2];
+                TextView t=tv(a[i]+"\n"+a[i+1],12,-1);t.setGravity(17);t.setBackground(glass(0x33FFFFFF,22));
+                t.setOnClickListener(v->{jelly(v);r.run();});
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(72),1);lp.setMargins(dp(4),dp(4),dp(4),dp(4));row.addView(t,lp);}}
+            abstract class SL implements SeekBar.OnSeekBarChangeListener{public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}}
+            View slider(String ico,int max,int cur,SL l){
+              LinearLayout r=new LinearLayout(this);r.setGravity(16);r.setPadding(dp(16),dp(6),dp(16),dp(6));r.setBackground(glass(0x33FFFFFF,24));
+              r.addView(tv(ico,20,-1));SeekBar b=new SeekBar(this);b.setMax(max);b.setProgress(cur);b.setOnSeekBarChangeListener(l);
+              r.addView(b,new LinearLayout.LayoutParams(0,-2,1));return r;}
+            void card(LinearLayout col,StatusBarNotification s,int idx){
+              Notification n=s.getNotification();Bundle x=n.extras;
+              LinearLayout c=new LinearLayout(this);c.setGravity(16);c.setPadding(dp(14),dp(12),dp(14),dp(12));c.setBackground(glass(0x33FFFFFF,24));
+              ImageView ic=new ImageView(this);try{ic.setImageDrawable(n.getSmallIcon().loadDrawable(this));}catch(Exception e){}
+              c.addView(ic,new LinearLayout.LayoutParams(dp(24),dp(24)));
+              LinearLayout t=new LinearLayout(this);t.setOrientation(1);t.setPadding(dp(12),0,0,0);
+              TextView a=tv(x.getCharSequence("android.title"),15,-1);a.setTypeface(null,1);
+              t.addView(a);t.addView(tv(x.getCharSequence("android.text"),13,0xCCFFFFFF));c.addView(t);
+              c.setOnClickListener(v->{try{n.contentIntent.send();}catch(Exception e){}hide();});
+              add(col,c);
+              c.setAlpha(0);c.setTranslationY(60);c.animate().alpha(1).translationY(0).setStartDelay(30*idx).setDuration(350).setInterpolator(new OvershootInterpolator(1.5f));}
+            void show(){
+              if(shown)return;shown=true;
+              panel=new FrameLayout(this){float y;public boolean onInterceptTouchEvent(MotionEvent e){if(e.getAction()==0)y=e.getRawY();if(e.getAction()==2&&y-e.getRawY()>150){hide();return true;}return false;}};
+              panel.setBackgroundColor(0x55101428);
+              ScrollView sv=new ScrollView(this);LinearLayout col=new LinearLayout(this);col.setOrientation(1);col.setPadding(dp(14),dp(44),dp(14),dp(30));sv.addView(col);panel.addView(sv,new FrameLayout.LayoutParams(-1,-1));
+              add(col,tv(new java.text.SimpleDateFormat("EEE, d MMM").format(new java.util.Date()),22,-1));
+              tiles(col,"📶","Wi-Fi",g("android.settings.panel.action.INTERNET_CONNECTIVITY"),"📡","Data",g("android.settings.WIRELESS_SETTINGS"),"🔵","Bluetooth",g("android.settings.BLUETOOTH_SETTINGS"),"🔦","Torch",fl(),
+                "✈","Airplane",g("android.settings.AIRPLANE_MODE_SETTINGS"),"📍","Location",g("android.settings.LOCATION_SOURCE_SETTINGS"),"🔗","Hotspot",g("android.settings.WIRELESS_SETTINGS"),"🔄","Rotate",ro());
+              AudioManager am=getSystemService(AudioManager.class);
+              int br=128;try{br=Settings.System.getInt(getContentResolver(),Settings.System.SCREEN_BRIGHTNESS);}catch(Exception e){}
+              add(col,slider("☀",255,br,new SL(){public void onProgressChanged(SeekBar s,int p,boolean u){if(u)try{Settings.System.putInt(getContentResolver(),Settings.System.SCREEN_BRIGHTNESS_MODE,0);Settings.System.putInt(getContentResolver(),Settings.System.SCREEN_BRIGHTNESS,Math.max(p,5));}catch(Exception e){}}}));
+              add(col,slider("🔊",am.getStreamMaxVolume(3),am.getStreamVolume(3),new SL(){public void onProgressChanged(SeekBar s,int p,boolean u){if(u)am.setStreamVolume(3,p,0);}}));
+              if(NL.inst==null)add(col,tv("Notification access allow karo (app me step 2)",14,0xCCFFFFFF));
+              else try{int k=0;for(StatusBarNotification s:NL.inst.getActiveNotifications()){if((s.getNotification().flags&Notification.FLAG_ONGOING_EVENT)!=0||s.getPackageName().equals(getPackageName()))continue;if(k>=12)break;card(col,s,k++);}}catch(Exception e){}
+              TextView clr=tv("Clear all",15,-1);clr.setGravity(17);clr.setPadding(0,dp(12),0,dp(12));clr.setBackground(glass(0x33FFFFFF,24));
+              clr.setOnClickListener(v->{jelly(v);try{NL.inst.cancelAllNotifications();}catch(Exception e){}hide();});add(col,clr);
+              WindowManager.LayoutParams p=new WindowManager.LayoutParams(-1,-1,2038,F|WindowManager.LayoutParams.FLAG_BLUR_BEHIND,PixelFormat.TRANSLUCENT);
+              if(Build.VERSION.SDK_INT>=31)p.setBlurBehindRadius(70);
+              if(Build.VERSION.SDK_INT>=30)p.layoutInDisplayCutoutMode=3;
+              wm.addView(panel,p);panel.setAlpha(0);panel.animate().alpha(1).setDuration(180);}
+            void hide(){if(!shown)return;shown=false;final View p=panel;p.animate().alpha(0).setDuration(150).withEndAction(()->{try{wm.removeView(p);}catch(Exception e){}});}
+          }
+          EOF
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null 2>&1
+          set -e
+          gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GlassPanel-APK
+          path: /home/runner/gp/app/build/outputs/apk/debug/app-debug.apk
